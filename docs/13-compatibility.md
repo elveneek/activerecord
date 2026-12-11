@@ -2,19 +2,26 @@
 
 В проекте сохранены старые имена методов и свойств. Они полезны при поддержке существующего кода, но в новой документации основной путь показан через camelCase API.
 
+Последовательность перехода для приложений на DoIt! описана в [руководстве миграции](15-doit-migration.md).
+
 ## Алиасы методов
 
 | Старое имя | Современный эквивалент |
 | --- | --- |
 | `order_by()` | `orderBy()` |
+| `order($sql)` | `withoutOrder()->orderByRaw($sql)`, для пустой строки `withoutOrder()` |
 | `group_by()` | `groupBy()` |
 | `and_select()` | `addSelect()` |
 | `find_by($field, $value)` | `where($field, $value)` |
+| `find_by_url($url)`, `find_by_id($id)` | `where('url', $url)`, `where('id', $id)` |
 | `w()`, `_w()`, `_where()` | `where()` |
 | `f()`, `_f()` | `findOne()`/`find()` |
 | `to_array()` | `toArray()` |
 | `to_json()` | `toJson()` |
 | `all_of($field)` | `pluck($field)` |
+| `fast_all_of($field = 'title')` | Список значений столбца после casts, с `null` и без аксессоров модели |
+| `one()` | `load()` |
+| `is_empty()`, `is_not_empty()` | `isEmpty()`, `isNotEmpty()` |
 | `found_rows()` | `foundRows()` |
 | `linked($table)` | `related('_' . $table)` |
 | `all_linked($relation)` | `allLinked($relation)` |
@@ -32,6 +39,12 @@ Product::all()->order_by('title DESC, id ASC');
 
 `order_by()` специально понимает legacy SQL вроде `rand()` или `title DESC, id ASC`. Новый `orderBy()` валидирует имя колонки и направление.
 
+`order()` заменяет установленную сортировку. `order_by()` добавляет её к существующему порядку. Для обоих вариантов передавайте SQL из кода приложения. В `select()` допустимы простые имена столбцов в обратных кавычках, например ``select('`id`, `title`')``.
+
+`find_by_имя($value)` и `find_by($field, $value)` добавляют условие к текущему запросу.
+
+Статический `Product::all()` создаёт новый ленивый запрос. При миграции замените метод DoIt! `$query->all()` на `$query->fetchModels()`. Он возвращает список моделей с фильтрами, сортировкой и лимитом текущего запроса. Вызов `all()` через экземпляр в PHP тоже обращается к статическому методу и создаёт новый запрос.
+
 `group_by('brand_id, category_id')` разбивает строку по запятой.
 
 ## Алиасы свойств
@@ -42,9 +55,12 @@ Product::all()->order_by('title DESC, id ASC');
 | --- | --- |
 | `$products->count` | `$products->count()` |
 | `$products->only_count` | `$products->count()` |
-| `$products->isEmpty` | `$products->isEmpty()` |
-| `$products->isNotEmpty` | `$products->isNotEmpty()` |
+| `$products->isEmpty`, `$products->is_empty` | `$products->isEmpty()` |
+| `$products->isNotEmpty`, `$products->is_not_empty` | `$products->isNotEmpty()` |
 | `$products->ne` | `$products->isNotEmpty()` |
+| `$products->all` | `$products->fetchModels()` |
+| `$products->one` | `$products->load()` |
+| `$products->found_rows` | `$products->foundRows()` |
 | `$products->to_array` | `$products->toArray()` |
 | `$products->to_json` | `$products->toJson()` |
 | `$products->stub` | `$products->stub()` |
@@ -82,7 +98,7 @@ $value = $product->get('title');
 $value = Product::where('id', 1)->only('title');
 ```
 
-`get($field)` просто читает свойство. Второй аргумент `$multilang` сохранен в сигнатуре для compatibility и сейчас не меняет поведение.
+`get($field)` возвращает сохранённое значение доступного столбца, минуя одноимённый аксессор. Второй аргумент `$multilang` сохранён в сигнатуре для совместимости, локализация определяется приложением.
 
 `only($field)` - alias `value($field)`.
 

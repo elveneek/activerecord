@@ -154,11 +154,20 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             'find_by' => 'where', 'w' => 'where', '_w' => 'where', '_where' => 'where',
             'to_array' => 'toArray', 'to_json' => 'toJson', 'all_of' => 'pluck',
             'found_rows' => 'foundRows', 'linked' => 'related', 'all_linked' => 'allLinked',
+            'is_empty' => 'isEmpty', 'is_not_empty' => 'isNotEmpty', 'one' => 'load',
             'saveOne' => 'saveCurrent', 'presave_row' => 'addRow',
         ];
         $name = $aliases[$name] ?? $name;
         if ($name === 'find') {
             return $this->findOne($arguments[0]);
+        }
+        if (str_starts_with($name, 'find_by_')) {
+            $field = substr($name, strlen('find_by_'));
+            MySqlGrammar::assertIdentifier($field);
+            if (count($arguments) !== 1 || !array_key_exists(0, $arguments)) {
+                throw new \InvalidArgumentException("{$this->modelLabel()}::{$name}() expects one value.");
+            }
+            return $this->changeQuery($this->query->where($field, '=', $arguments[0]));
         }
         if ($name === 'f' || $name === '_f') {
             return $this->findOne($arguments[0]);
@@ -172,6 +181,9 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
                 throw new \InvalidArgumentException("{$this->modelLabel()}::{$name}() expects an attribute array.");
             }
             return $this->newRecord($attributes);
+        }
+        if ($name === 'order') {
+            return $this->legacyOrder($arguments[0], replace: true);
         }
         if ($originalName === 'order_by' && isset($arguments[0]) && $this->isLegacyOrder((string) $arguments[0])) {
             return $this->legacyOrder((string) $arguments[0]);
@@ -188,8 +200,14 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         if (in_array($name, ['findOrNull', 'findOrFail', 'firstOrCreate', 'updateOrCreate', 'chunkById', 'eachById'], true)) {
             return $this->{$name}(...$arguments);
         }
-        if (in_array($name, ['toArray', 'toJson', 'foundRows', 'saveCurrent', 'addRow', 'allLinked'], true)) {
+        if (in_array($name, ['toArray', 'toJson', 'foundRows', 'isEmpty', 'isNotEmpty', 'load', 'saveCurrent', 'addRow', 'allLinked'], true)) {
             return $this->{$name}(...$arguments);
+        }
+        if ($name === 'fast_all_of') {
+            return $this->legacyColumnValues(...$arguments);
+        }
+        if ($name === 'get_cursor_key_by_id') {
+            return $this->legacyCursorKey(...$arguments);
         }
         if (in_array($name, ['whereHas', 'whereDoesntHave', 'has', 'doesntHave'], true)) {
             return $this->{$name}(...$arguments);
@@ -351,13 +369,20 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected function collectionFromIdentityMap(): ?RecordCollection
     {
-        if (!$this->query->identityMapEnabled || $this->query->lookupIds === null) {
+        $query = $this->query;
+        $ids = $query->lookupIds;
+        if (!$query->identityMapEnabled || $ids === null || $query->joins || $query->groups || $query->havings
+            || $query->offsetValue > 0 || ($query->limitValue !== null && $query->limitValue < count($ids))
+            || $query->lockMode !== null) {
             return null;
         }
         $states = [];
         $missing = [];
         $required = $this->selectedColumns();
-        foreach ($this->query->lookupIds as $id) {
+        if ($required === null || !in_array($this->primaryKeyName(), $required, true)) {
+            return null;
+        }
+        foreach ($ids as $id) {
             $state = self::identity()->get($this->connectionKey(), $this->modelKey(), $id);
             if ($state && $this->stateHasColumns($state, $required)) {
                 $states[(string) $id] = $state;
@@ -392,7 +417,7 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         }
         $visible = $this->query->columns === [] ? null : $required;
         $ordered = [];
-        foreach ($this->query->lookupIds as $id) {
+        foreach ($ids as $id) {
             if (isset($states[(string) $id])) {
                 $ordered[] = new RowView($states[(string) $id], [], $visible);
             }
@@ -493,15 +518,19 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             && $this->query->offsetValue === null;
     }
 
-    protected function selectedColumns(): array
+    protected function selectedColumns(): ?array
     {
-        if ($this->query->columns === [] || in_array('*', $this->query->columns, true) || in_array($this->tableName() . '.*', $this->query->columns, true)) {
+        if ($this->query->columns === []) {
             return array_keys($this->metadata->columns());
         }
         $result = [];
         foreach ($this->query->columns as $column) {
-            if (is_string($column) && preg_match('/^(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)$/', $column, $matches)) {
+            if ($column === '*' || $column === $this->tableName() . '.*') {
+                array_push($result, ...array_keys($this->metadata->columns()));
+            } elseif (is_string($column) && preg_match('/^(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)$/', $column, $matches)) {
                 $result[] = $matches[1];
+            } else {
+                return null;
             }
         }
         return $result;
@@ -538,11 +567,20 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         if (in_array($name, ['count', 'only_count'], true)) {
             return $this->count();
         }
-        if ($name === 'isEmpty') {
+        if ($name === 'isEmpty' || $name === 'is_empty') {
             return $this->isEmpty();
         }
-        if ($name === 'isNotEmpty' || $name === 'ne') {
+        if ($name === 'isNotEmpty' || $name === 'is_not_empty' || $name === 'ne') {
             return $this->isNotEmpty();
+        }
+        if ($name === 'found_rows') {
+            return $this->found_rows();
+        }
+        if ($name === 'all') {
+            return $this->fetchModels();
+        }
+        if ($name === 'one') {
+            return $this->load();
         }
         if (in_array($name, ['toArray', 'to_array'], true)) {
             return $this->toArray();
@@ -617,7 +655,7 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     public function __isset(string $name): bool
     {
-        if ($name === 'table') {
+        if (in_array($name, ['table', 'all', 'one', 'found_rows', 'is_empty', 'is_not_empty'], true)) {
             return true;
         }
         $row = $this->currentRow();

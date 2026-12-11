@@ -89,7 +89,8 @@ trait RelationsApi
         foreach (is_array($elements) ? $elements : [$elements] as $element) {
             $ids[] = is_array($element) ? ($element[$this->primaryKeyName()] ?? null) : $element;
         }
-        return $this->findManyForCurrentModel(array_values(array_unique(array_filter($ids, static fn ($id) => $id !== null))));
+        $ids = array_values(array_unique(array_filter($ids, static fn ($id) => $id !== null)));
+        return $this->newInstance()->findManyForCurrentModel($ids);
     }
 
     protected function canResolveRelation(string $name): bool

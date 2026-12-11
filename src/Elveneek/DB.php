@@ -90,7 +90,11 @@ final class DB
     {
         $started = microtime(true);
         try {
-            $statement = self::connection($connection)->prepare($sql);
+            $pdo = self::connection($connection);
+            $statement = $pdo->prepare($sql);
+            if ($statement === false) {
+                throw self::driverError($pdo);
+            }
             foreach (array_values($bindings) as $index => $value) {
                 $type = match (true) {
                     $value === null => \PDO::PARAM_NULL,
@@ -98,9 +102,13 @@ final class DB
                     is_int($value) => \PDO::PARAM_INT,
                     default => \PDO::PARAM_STR,
                 };
-                $statement->bindValue($index + 1, $value, $type);
+                if (!$statement->bindValue($index + 1, $value, $type)) {
+                    throw self::driverError($statement);
+                }
             }
-            $statement->execute();
+            if (!$statement->execute()) {
+                throw self::driverError($statement);
+            }
         } catch (\Throwable $exception) {
             throw new QueryException($sql, $bindings, $exception);
         }
@@ -114,6 +122,14 @@ final class DB
             'rows' => $statement->rowCount(),
         ]);
         return $statement;
+    }
+
+    private static function driverError(\PDO|\PDOStatement $source): \PDOException
+    {
+        $errorInfo = $source->errorInfo();
+        $error = new \PDOException($errorInfo[2] ?? 'PDO operation failed.', (int) ($errorInfo[1] ?? 0));
+        $error->errorInfo = $errorInfo;
+        return $error;
     }
 
     public static function recordCache(string $source, ?string $model = null): void

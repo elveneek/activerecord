@@ -54,6 +54,18 @@ final class RecordCollection
         return array_values(array_filter($this->rows));
     }
 
+    public function indexOfKey(int|string $id): ?int
+    {
+        $this->loadAll();
+        foreach ($this->rows as $index => $row) {
+            $key = $row?->state->key();
+            if ($key !== null && $key == $id) {
+                return $index;
+            }
+        }
+        return null;
+    }
+
     public function loadedStates(): array
     {
         $states = [];

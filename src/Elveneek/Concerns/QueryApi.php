@@ -78,11 +78,7 @@ trait QueryApi
 
     public function first(): ?static
     {
-        $result = $this->ensureCollection()->at(0);
-        if ($result === null && count($this->query->lookupIds ?? []) === 1) {
-            self::identity()->markMissing($this->connectionKey(), $this->modelKey(), $this->query->lookupIds[0]);
-        }
-        return $result;
+        return $this->ensureCollection()->at(0);
     }
 
     public function firstOrFail(): static
@@ -254,24 +250,22 @@ trait QueryApi
 
     protected function isLegacyOrder(string $order): bool
     {
-        return str_contains($order, ',') || str_contains($order, '(') || (bool) preg_match('/\s/', trim($order));
+        return (bool) preg_match('/[,(`\s]/', trim($order));
     }
 
-    protected function legacyOrder(string $order): static
+    protected function legacyOrder(string $order, bool $replace = false): static
     {
-        $query = $this->query;
         if (trim($order) === '') {
-            return $this->changeQuery($query->withoutOrder());
+            return $this->changeQuery($this->query->withoutOrder());
+        }
+        $query = $replace ? $this->query->withoutOrder() : $this->query;
+        $term = '[A-Za-z_][A-Za-z0-9_.]*(?:\s+(?:ASC|DESC))?';
+        if (!preg_match('/^\s*' . $term . '(?:\s*,\s*' . $term . ')*\s*$/iD', $order)) {
+            return $this->changeQuery($query->orderByRaw($order));
         }
         foreach (explode(',', $order) as $part) {
-            $part = trim($part);
-            if (preg_match('/^([A-Za-z_][A-Za-z0-9_.]*)\s+(ASC|DESC)$/i', $part, $matches)) {
-                $query = $query->orderBy($matches[1], $matches[2]);
-            } elseif (preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $part)) {
-                $query = $query->orderBy($part);
-            } else {
-                $query = $query->orderByRaw($part);
-            }
+            [$column, $direction] = preg_split('/\s+/', trim($part)) + [1 => 'asc'];
+            $query = $query->orderBy($column, $direction);
         }
         return $this->changeQuery($query);
     }

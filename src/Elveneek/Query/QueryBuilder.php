@@ -56,12 +56,12 @@ final class QueryBuilder
 
     public function select(string|array ...$columns): self
     {
-        return $this->changed(['columns' => $this->normalizeList($columns)]);
+        return $this->changed(['columns' => $this->normalizeSelectColumns($columns)]);
     }
 
     public function addSelect(string|array ...$columns): self
     {
-        return $this->changed(['columns' => array_merge($this->columns, $this->normalizeList($columns))]);
+        return $this->changed(['columns' => array_merge($this->columns, $this->normalizeSelectColumns($columns))]);
     }
 
     public function selectRaw(string $sql, array $bindings = []): self
@@ -289,12 +289,14 @@ final class QueryBuilder
 
     public function whereKey(int|string $id): self
     {
-        return $this->where($this->primaryKey, '=', $id)->limit(1)->changed(['lookupIds' => [$id]]);
+        return $this->where($this->primaryKey, '=', $id)->limit(1)
+            ->changed(['lookupIds' => $this->wheres === [] ? [$id] : null]);
     }
 
     public function whereKeys(array $ids): self
     {
-        return $this->whereIn($this->primaryKey, $ids)->changed(['lookupIds' => array_values($ids)]);
+        return $this->whereIn($this->primaryKey, $ids)
+            ->changed(['lookupIds' => $this->wheres === [] ? array_values($ids) : null]);
     }
 
     public function withoutCache(): self
@@ -490,7 +492,19 @@ final class QueryBuilder
 
     private function appendWhere(array $where): self
     {
-        return $this->changed(['wheres' => array_merge($this->wheres, [$where])]);
+        return $this->changed(['wheres' => array_merge($this->wheres, [$where]), 'lookupIds' => null]);
+    }
+
+    private function normalizeSelectColumns(array $columns): array
+    {
+        $name = '(?:[A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`)';
+        $pattern = '/^(?:DISTINCT\s+)?' . $name . '(?:\.(?:' . $name . '|\*))?$/iD';
+        return array_map(static function (mixed $column) use ($pattern): mixed {
+            if (is_string($column) && str_contains($column, '`') && preg_match($pattern, trim($column))) {
+                return str_replace('`', '', trim($column));
+            }
+            return $column;
+        }, $this->normalizeList($columns));
     }
 
     private function normalizeList(array $values): array

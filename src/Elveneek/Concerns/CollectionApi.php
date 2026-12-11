@@ -14,6 +14,23 @@ trait CollectionApi
         });
     }
 
+    /** @return list<static> */
+    public function fetchModels(): array
+    {
+        return $this->boundRow ? [$this] : iterator_to_array($this->ensureCollection()->getIterator(), false);
+    }
+
+    protected function legacyColumnValues(string $field = 'title'): array
+    {
+        $rows = $this->boundRow ? [$this->boundRow] : $this->ensureCollection()->rows();
+        return array_map(static function (RowView $row) use ($field): mixed {
+            if ($row->exposes($field) && array_key_exists($field, $row->state->attributes)) {
+                return $row->state->attributes[$field];
+            }
+            return $row->extras[$field] ?? null;
+        }, $rows);
+    }
+
     public function rewind(): void
     {
         $this->manualIndex = 0;
@@ -78,13 +95,19 @@ trait CollectionApi
 
     public function by_id(int|string $id): ?static
     {
-        foreach ($this->ensureCollection()->rows() as $index => $row) {
-            if ($row->state->key() == $id) {
-                $this->manualIndex = $index;
-                return $this->ensureCollection()->at($index);
-            }
+        $collection = $this->ensureCollection();
+        $index = $collection->indexOfKey($id);
+        if ($index === null) {
+            return null;
         }
-        return null;
+        $this->manualIndex = $index;
+        return $collection->at($index);
+    }
+
+    protected function legacyCursorKey(int|string|null $id, bool $strict = false): int|false
+    {
+        $index = $id === null ? null : $this->ensureCollection()->indexOfKey($id);
+        return $index ?? ($strict ? false : 0);
     }
 
     public function getRaw(string $field): mixed
