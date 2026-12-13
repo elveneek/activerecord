@@ -253,7 +253,9 @@ echo $product->title;    // есть
 echo $product->brand_id; // null по умолчанию
 ```
 
-По умолчанию существующее, но не выбранное поле возвращает `null`. В strict mode будет `MissingAttributeException`:
+Если после `select('id')` присвоить `$product->title = 'New'`, значение сразу доступно через свойство, `get('title')` и `toArray()`. То же правило действует для записи через `$product['title']` и `setRaw()`. У других выборок той же записи сохраняется свой список видимых полей.
+
+До присваивания существующее, но не выбранное поле по умолчанию возвращает `null`. В строгом режиме чтение такого поля вызывает `MissingAttributeException`.
 
 ```php
 Product::strictMode(true);

@@ -630,12 +630,12 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             }
         }
         if ($value === null && $this->canResolveRelation($name)) {
-            $row->state->set($name . '_id', null);
+            $row->set($name . '_id', null);
             unset($row->state->relationCache[$name]);
             return;
         }
         if ($value instanceof self) {
-            $row->state->set($name . '_id', $value->{$value->primaryKeyName()});
+            $row->set($name . '_id', $value->{$value->primaryKeyName()});
             unset($row->state->relationCache[$name]);
             return;
         }
@@ -650,7 +650,7 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         if (($value === '' && str_ends_with($name, '_at')) || $value === SQL_NULL) {
             $value = null;
         }
-        $row->state->set($name, $value);
+        $row->set($name, $value);
     }
 
     public function __isset(string $name): bool

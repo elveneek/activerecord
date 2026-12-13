@@ -117,7 +117,7 @@ trait CollectionApi
 
     public function setRaw(string $field, mixed $value): static
     {
-        $this->currentRowForWrite()->state->set($field, $value);
+        $this->currentRowForWrite()->set($field, $value);
         return $this;
     }
 

@@ -129,6 +129,30 @@ test('selecting a subset exposes only those columns and nulls the rest', functio
         ->and($product->title)->toBeNull();
 });
 
+test('a field assigned to a fetched row can be read and appended to before saving', function () {
+    [$row] = Product::where('id', 1)->fetchModels();
+    $row['label'] = 'Item';
+    $row['label'] .= ' 1';
+
+    expect($row->label)->toBe('Item 1')
+        ->and($row['label'])->toBe('Item 1')
+        ->and($row->get('label'))->toBe('Item 1')
+        ->and($row->toArray()['label'])->toBe('Item 1');
+});
+
+test('writing omitted columns extends only the projection being edited', function () {
+    $edited = Product::select('id')->where('id', 1)->firstOrFail();
+    $other = Product::select('id')->where('id', 1)->firstOrFail();
+    $edited->title = 'Updated';
+    $edited->setRaw('text', 'Details');
+
+    expect($edited->title)->toBe('Updated')
+        ->and($edited->get('text'))->toBe('Details')
+        ->and($edited->toArray())->toBe(['id' => 1, 'title' => 'Updated', 'text' => 'Details'])
+        ->and($other->title)->toBeNull()
+        ->and($other->toArray())->toBe(['id' => 1]);
+});
+
 test('addSelect appends additional columns to a partial selection', function () {
     $product = Product::select('id')->addSelect('title')->where('id', 1)->first();
 
