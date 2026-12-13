@@ -68,8 +68,21 @@ test('conventional belongsTo resolves the parent through the foreign key', funct
         ->and(Product::findOrFail(3)->category->title)->toBe('Second category');
 });
 
+test('conventional belongsTo follows the current row while underscore traversal collects the whole result', function () {
+    $products = Product::whereIn('id', [1, 2, 3])->orderBy('id');
+
+    expect($products->category->pluck('id'))->toBe([1])
+        ->and($products->seek(2)->category->pluck('id'))->toBe([2])
+        ->and($products->_categories->pluck('id'))->toBe([1, 2])
+        ->and($products->seek(3)->category->isEmpty())->toBeTrue();
+});
+
 test('conventional belongsTo returns an empty stub when the foreign key is null', function () {
-    expect(Product::findOrFail(5)->brand->isEmpty())->toBeTrue();
+    $products = Product::whereIn('id', [1, 5])->orderBy('id')->seek(1);
+
+    expect(Product::findOrFail(5)->brand->isEmpty())->toBeTrue()
+        ->and($products->brand->isEmpty())->toBeTrue()
+        ->and($products->_brands->pluck('id'))->toBe([1]);
 });
 
 test('conventional hasMany returns every child carrying the local key', function () {
@@ -77,6 +90,38 @@ test('conventional hasMany returns every child carrying the local key', function
 
     expect($category->products->count())->toBe(3)
         ->and($category->products->pluck('id'))->toBe([1, 2, 5]);
+});
+
+test('conventional hasMany follows the current row while underscore traversal spans the whole result', function () {
+    $categories = Category::orderBy('id', 'desc');
+
+    expect($categories->products->orderBy('id')->pluck('id'))->toBe([3, 4])
+        ->and($categories->seek(1)->products->orderBy('id')->pluck('id'))->toBe([1, 2, 5])
+        ->and($categories->_products->orderBy('id')->pluck('id'))->toBe([1, 2, 3, 4, 5])
+        ->and($categories->seek(2)->products->isEmpty())->toBeTrue();
+});
+
+test('conventional hasMany returns the children of each foreach row', function () {
+    \Elveneek\DB::connection()->exec('INSERT INTO categories (id, title) VALUES (3, "Empty category")');
+    $categories = Category::whereIn('id', [1, 2, 3])->orderBy('id');
+    $productIds = [];
+
+    foreach ($categories as $category) {
+        $productIds[$category->id] = $category->products->orderBy('id')->pluck('id');
+    }
+
+    expect($productIds)->toBe([1 => [1, 2, 5], 2 => [3, 4], 3 => []]);
+});
+
+test('conventional hasMany and underscore traversal cache their own results', function () {
+    $categories = Category::orderBy('id');
+    $first = $categories[0];
+    $second = $categories[1];
+
+    expect($first->products->orderBy('id')->pluck('id'))->toBe([1, 2, 5])
+        ->and($first->_products->orderBy('id')->pluck('id'))->toBe([1, 2, 3, 4, 5])
+        ->and($second->_products->orderBy('id')->pluck('id'))->toBe([1, 2, 3, 4, 5])
+        ->and($second->products->orderBy('id')->pluck('id'))->toBe([3, 4]);
 });
 
 test('conventional hasMany returns an empty collection when nothing matches', function () {

@@ -140,7 +140,7 @@ test('collection context batches belongs-to loading and whereHas uses exists', f
     $sqlEvents = array_values(array_filter(\Elveneek\DB::queryLog(), fn ($event) => $event['sql'] !== null));
 
     expect($sqlEvents)->toHaveCount(2)
-        ->and($titles[0])->toBe('First category')
+        ->and($titles)->toBe(['First category', 'First category', 'Second category', 'Second category', 'First category'])
         ->and(Product::whereHas('category', fn ($category) => $category->where('id', 2))->count())->toBe(2)
         ->and(Category::has('products')->count())->toBe(2);
 });

@@ -10,28 +10,27 @@ trait RelationsApi
 {
     public function related(string $name): ?ActiveRecord
     {
+        $requestedName = $name;
         $legacyTraversal = str_starts_with($name, '_');
         $name = ltrim($name, '_');
-        $states = $this->boundRow && $this->boundContext
-            ? $this->boundContext->states()
-            : ($this->boundRow ? [$this->boundRow->state] : $this->ensureCollection()->states());
+        $singular = Inflector::singular($name);
+        $foreignKey = $singular . '_id';
+        $sourceHasForeign = ($legacyTraversal || $name === $singular)
+            && isset($this->metadata->columns()[$foreignKey]);
 
-        if ($this->boundRow && array_key_exists($name, $this->boundRow->state->relationCache)) {
-            return $this->boundRow->state->relationCache[$name];
+        // Underscore traversal can have a different scope. Singular belongs-to aliases share a key.
+        $cacheKey = $legacyTraversal && (!$sourceHasForeign || $name !== $singular) ? $requestedName : $name;
+        if ($this->boundRow && array_key_exists($cacheKey, $this->boundRow->state->relationCache)) {
+            return $this->boundRow->state->relationCache[$cacheKey];
         }
 
-        $sourceIds = array_values(array_filter(
-            array_map(static fn (RecordState $state) => $state->key(), $states),
-            static fn ($id) => $id !== null,
-        ));
-        $targetTable = Inflector::plural(Inflector::singular($name));
-        $target = $this->modelForTable($targetTable);
-
-        $foreignKey = Inflector::singular($name) . '_id';
-        $sourceHasForeign = isset($this->metadata->columns()[$foreignKey])
-            && ($legacyTraversal || $name === Inflector::singular($name));
+        $target = $this->modelForTable(Inflector::plural($singular));
 
         if ($sourceHasForeign) {
+            // Bound rows share the source collection for batched parent lookups.
+            $states = $legacyTraversal || $this->boundRow
+                ? $this->ensureCollection()->states()
+                : array_filter([$this->currentRow()?->state]);
             $belongsIds = [];
             foreach ($states as $state) {
                 if (array_key_exists($foreignKey, $state->attributes) && $state->attributes[$foreignKey] !== null) {
@@ -51,16 +50,21 @@ trait RelationsApi
             $result->load();
             foreach ($states as $sourceState) {
                 $foreignId = $sourceState->attributes[$foreignKey] ?? null;
-                $sourceState->relationCache[$name] = $foreignId === null ? null : $result->by_id($foreignId);
+                $sourceState->relationCache[$cacheKey] = $foreignId === null ? null : $result->by_id($foreignId);
             }
-            return $this->boundRow->state->relationCache[$name];
+            return $this->boundRow->state->relationCache[$cacheKey];
         }
 
         $sourceForeign = Inflector::singular($this->tableName()) . '_id';
         if (isset($target->metadata->columns()[$sourceForeign])) {
+            $states = $legacyTraversal ? $this->ensureCollection()->states() : [$this->currentRow()?->state];
+            $sourceIds = array_values(array_filter(
+                array_map(static fn (?RecordState $state) => $state?->key(), $states),
+                static fn ($id) => $id !== null,
+            ));
             $result = $target->changeQuery($target->query->whereIn($sourceForeign, $sourceIds));
             if ($this->boundRow) {
-                $this->boundRow->state->relationCache[$name] = $result;
+                $this->boundRow->state->relationCache[$cacheKey] = $result;
             }
             return $result;
         }

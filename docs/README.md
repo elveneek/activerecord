@@ -39,7 +39,7 @@ foreach ($products as $product) {
 12. [Карта классов и файлов](12-class-map.md) - какой файл за что отвечает.
 13. [Compatibility API](13-compatibility.md) - старые алиасы и совместимость.
 14. [Generic table models](14-generic-table-models.md) - работа с таблицами и связями без объявления PHP-классов моделей.
-15. [Переход с ActiveRecord из DoIt!](15-doit-migration.md) — миграция по моделям, общий PDO и совместная работа с админкой на примере Megastroy.
+15. [Переход с ActiveRecord из DoIt!](15-doit-migration.md) — миграция по моделям, общий PDO и совместная работа с админкой.
 
 ## Фасады, value objects и результаты
 
