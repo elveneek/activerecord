@@ -601,14 +601,14 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         if ($this->modelPropertyMethod($name)) {
             return $this->modelPropertyValue($name);
         }
-        if ($this->canResolveRelation($name)) {
-            return $this->related($name);
-        }
         if (isset($this->metadata->columns()[$name])) {
             if (self::$strict && $row && !$row->exposes($name)) {
                 throw new MissingAttributeException("Attribute '{$name}' was not selected for " . $this->modelLabel() . '.');
             }
             return null;
+        }
+        if ($this->canResolveRelation($name)) {
+            return $this->related($name);
         }
         if (self::$strict) {
             throw new UnknownAttributeOrRelationException("Unknown attribute or relation '{$name}' on " . $this->modelLabel() . '.');
