@@ -284,14 +284,9 @@ echo $product->title_as_badge;
 echo $product->category_as_model_title;
 ```
 
-Для `title_as_badge` ActiveRecord:
+Для `title_as_badge` ActiveRecord ищет глобальную функцию `as_badge`. Если такой функции нет, он ищет класс `As_badge` с публичным статическим методом `call`. При чтении свойства выбранный обработчик получает значение `$product->title`, имя поля `'title'` и модель `$product`.
 
-1. читает `$product->title`;
-2. ищет функцию `as_badge($value, $field, $object)`;
-3. если функции нет, ищет класс `As_badge` с public static `call($value, $field, $object)`;
-4. возвращает результат formatter-а.
-
-Глобальная функция имеет приоритет над классом.
+`isset($product->title_as_badge)` проверяет доступность исходного поля и обработчика без вызова обработчика. В шаблонах работают обе формы записи, `$product->title_as_badge ?? ''` и `$product['title_as_badge'] ?? ''`. Если поля или обработчика нет, обе вернут пустую строку.
 
 Пример функции:
 

@@ -65,6 +65,24 @@ test('global formatter function has priority over service class', function () {
     expect(FormatterProduct::find(1)->title_as_test_priority)->toBe('function');
 });
 
+test('formatted fields work with isset and null coalescing for properties and array access', function () {
+    $product = FormatterProduct::find(1);
+
+    expect(isset($product->title_as_test_badge))->toBeTrue()
+        ->and(isset($product['title_as_upper_title']))->toBeTrue()
+        ->and($product['title_as_test_badge'] ?? 'fallback')->toBe('[title:FIRST PRODUCT:1]')
+        ->and($product->title_as_upper_title ?? 'fallback')->toBe('CLASS:FIRST PRODUCT:title:1');
+});
+
+test('missing fields and invalid formatters stay unset', function () {
+    $product = FormatterProduct::find(1);
+
+    expect(isset($product->missing_as_test_badge))->toBeFalse()
+        ->and($product['title_as_missing_formatter'] ?? 'fallback')->toBe('fallback')
+        ->and($product->title_as_invalid_formatter ?? 'fallback')->toBe('fallback')
+        ->and(isset($product->title_as_))->toBeFalse();
+});
+
 test('missing and invalid formatters produce descriptive errors', function () {
     expect(fn () => FormatterProduct::find(1)->title_as_missing_formatter)
         ->toThrow(\BadMethodCallException::class, 'define function as_missing_formatter() or class As_missing_formatter::call()')

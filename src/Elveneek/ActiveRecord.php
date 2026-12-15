@@ -755,8 +755,19 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             return true;
         }
         $row = $this->currentRow();
-        return ($row && (array_key_exists($name, $row->state->attributes) || array_key_exists($name, $row->extras)))
-            || isset($this->metadata->columns()[$name]) || $this->canResolveRelation($name) || method_exists($this, $name);
+        if (($row && (array_key_exists($name, $row->state->attributes) || array_key_exists($name, $row->extras)))
+            || isset($this->metadata->columns()[$name]) || method_exists($this, $name)) {
+            return true;
+        }
+        if (str_contains($name, '_as_')) {
+            try {
+                [$field] = $this->resolveAttributeFormatter($name);
+            } catch (\BadMethodCallException) {
+                return false;
+            }
+            return $this->__isset($field) || method_exists($this, $this->accessorName($field));
+        }
+        return $this->canResolveRelation($name);
     }
 
     private function resolveAttributeReader(string $field): AttributeReader|string
@@ -812,6 +823,13 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected function formatAttributeAs(string $name): mixed
     {
+        [$field, $formatter] = $this->resolveAttributeFormatter($name);
+        return $formatter($this->{$field}, $field, $this);
+    }
+
+    /** @return array{string, callable} */
+    private function resolveAttributeFormatter(string $name): array
+    {
         $separator = strpos($name, '_as_');
         $field = substr($name, 0, $separator);
         $formatter = substr($name, $separator + 4);
@@ -819,10 +837,9 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             throw new \BadMethodCallException("Invalid formatted attribute '{$name}'. Expected field_as_formatter.");
         }
 
-        $value = $this->{$field};
         $function = 'as_' . $formatter;
         if (function_exists($function)) {
-            return $function($value, $field, $this);
+            return [$field, $function];
         }
 
         $class = 'As_' . $formatter;
@@ -834,7 +851,7 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             if (!$call->isPublic() || !$call->isStatic()) {
                 throw new \BadMethodCallException("Formatter class {$class}::call() must be public and static.");
             }
-            return $class::call($value, $field, $this);
+            return [$field, [$class, 'call']];
         }
 
         throw new \BadMethodCallException(

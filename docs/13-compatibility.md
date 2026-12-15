@@ -168,7 +168,10 @@ ActiveRecord::fromTable('products')->w('id', 1)->title;
 Product::where('id < ? AND id > ?', 4, 2);
 Product::where('title LIKE ?', '%product%');
 Product::where('id IN (?)', [1, 3, 5]);
+Product::where('category_id = ? AND id IN (?)', 7, [1, 3, 5]);
 ```
+
+В SQL-условиях `where()` и `whereRaw()` каждому аргументу соответствует один знак `?`. В последнем примере второй знак разворачивается в `?, ?, ?`, а значения передаются в порядке `[7, 1, 3, 5]`. Можно передать несколько списков. Пустой список разворачивается в `NULL`.
 
 Новый структурный стиль:
 

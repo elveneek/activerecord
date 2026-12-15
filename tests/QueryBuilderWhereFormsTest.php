@@ -186,6 +186,35 @@ test('whereRaw treats an empty array as NULL', function () {
         ->and($bindings)->toBe([]);
 });
 
+test('where expands a list after a scalar at its own placeholder', function () {
+    [$sql, $bindings] = wcompile((new QueryBuilder('products'))
+        ->where('category_id = ? AND (published = 1 OR id IN (?))', 7, [3, 5]));
+
+    expect($sql)->toContain('(category_id = ? AND (published = 1 OR id IN (?, ?)))')
+        ->and($bindings)->toBe([7, 3, 5]);
+});
+
+test('whereRaw keeps empty and nonempty lists separate from other bindings', function () {
+    [$sql, $bindings] = wcompile((new QueryBuilder('products'))
+        ->whereRaw('id IN (?) AND price > ? AND a IN (?) AND b IN (?)', [1, 2], 8, [], [4, 5, 6]));
+
+    expect($sql)->toContain('(id IN (?, ?) AND price > ? AND a IN (NULL) AND b IN (?, ?, ?))')
+        ->and($bindings)->toBe([1, 2, 8, 4, 5, 6]);
+});
+
+test('list expansion ignores question marks in quoted SQL and comments', function () {
+    $where = "title = 'What''s this?' /* ? */ AND code = ? AND id IN (?)";
+    [$sql, $bindings] = wcompile((new QueryBuilder('products'))->whereRaw($where, 'a', [5, 9]));
+
+    expect($sql)->toContain("title = 'What''s this?' /* ? */ AND code = ? AND id IN (?, ?)")
+        ->and($bindings)->toBe(['a', 5, 9]);
+});
+
+test('list expansion cannot reuse a placeholder already taken by another parameter', function () {
+    expect(fn () => wcompile((new QueryBuilder('products'))->whereRaw('id = ?', 1, [2, 3])))
+        ->toThrow(InvalidArgumentException::class, 'More bindings than placeholders');
+});
+
 test('whereExists embeds a subquery and forwards its bindings', function () {
     $sub = (new QueryBuilder('orders'))->select('id')->whereColumn('orders.product_id', '=', 'products.id');
     [$sql, $bindings] = wcompile((new QueryBuilder('products'))->whereExists($sub));

@@ -4,6 +4,20 @@ namespace Elveneek\Query;
 
 final class MySqlGrammar
 {
+    // Skip quoted strings, identifiers and comments when locating positional parameters.
+    private const PLACEHOLDER = <<<'REGEX'
+        ~
+        (?:
+            '(?:[^'\\]++|\\.|'')*'
+          | "(?:[^"\\]++|\\.|"")*"
+          | `(?:[^`]++|``)*`
+          | /\*.*?\*/
+          | (?:--(?=\s)|\#)[^\r\n]*
+        ) (*SKIP)(*F)
+        | \?
+        ~sx
+        REGEX;
+
     public function compileSelect(QueryBuilder $query): CompiledQuery
     {
         $bindings = [];
@@ -190,19 +204,24 @@ final class MySqlGrammar
 
     private function compileRaw(string $sql, array $rawBindings, array &$bindings): string
     {
-        foreach ($rawBindings as $value) {
+        $lists = [];
+        foreach (array_values($rawBindings) as $index => $value) {
             if (is_array($value)) {
-                $replacement = $value === [] ? 'NULL' : implode(', ', array_fill(0, count($value), '?'));
-                $position = strpos($sql, '?');
-                if ($position === false) {
-                    throw new \InvalidArgumentException('More bindings than placeholders in raw predicate.');
-                }
-                $sql = substr_replace($sql, $replacement, $position, 1);
+                $lists[$index] = $value === [] ? 'NULL' : implode(', ', array_fill(0, count($value), '?'));
                 foreach ($value as $item) {
                     $bindings[] = $this->normalizeValue($item);
                 }
             } else {
                 $bindings[] = $this->normalizeValue($value);
+            }
+        }
+        if ($lists !== []) {
+            preg_match_all(self::PLACEHOLDER, $sql, $matches, PREG_OFFSET_CAPTURE);
+            // Replace from right to left so all offsets refer to the original SQL.
+            foreach (array_reverse($lists, true) as $index => $replacement) {
+                $position = $matches[0][$index][1]
+                    ?? throw new \InvalidArgumentException('More bindings than placeholders in raw predicate.');
+                $sql = substr_replace($sql, $replacement, $position, 1);
             }
         }
         return '(' . $sql . ')';
