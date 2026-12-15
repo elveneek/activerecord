@@ -25,6 +25,77 @@ beforeEach(function () {
     DB::flushQueryLog();
 });
 
+test('a cold find learns the schema from the same select and reuses null fields', function () {
+    $selects = fn () => (int) DB::connection()->query("SHOW SESSION STATUS LIKE 'Com_select'")->fetchColumn(1);
+    $before = $selects();
+    $titles = [];
+    for ($i = 0; $i < 100; ++$i) {
+        $titles[] = HydrationItem::find(1)->title;
+    }
+
+    expect($titles)->toBe(array_fill(0, 100, 'First'))
+        ->and(array_count_values(array_column(DB::queryLog(), 'source')))
+        ->toBe(['database' => 1, 'identity-map' => 99])
+        ->and(HydrationItem::schemaColumns('hydration_items'))->toHaveKey('parent_id')
+        ->and($selects() - $before)->toBe(1);
+});
+
+test('a cold empty findMany does not read the schema and a full batch needs only one select', function () {
+    $selects = fn () => (int) DB::connection()->query("SHOW SESSION STATUS LIKE 'Com_select'")->fetchColumn(1);
+    $before = $selects();
+    expect(HydrationItem::findMany([])->toArray())->toBe([])
+        ->and($selects())->toBe($before)
+        ->and(HydrationItem::findMany([2, 1, 2, 99])->pluck('id'))->toBe([2, 1, 2])
+        ->and(HydrationItem::findMany([99, 1, 2])->pluck('title'))->toBe(['First', 'Second'])
+        ->and($selects() - $before)->toBe(1);
+});
+
+test('findMany only reloads incomplete rows even if the number of loaded fields matches', function () {
+    $first = HydrationItem::find(1)->first();
+    $second = HydrationItem::find(2)->first();
+    expect(HydrationItem::findMany([1, 2])->load()->cacheSource())->toBe('identity');
+    $first->title = 'Unsaved';
+    unset($first['parent_id']);
+    $first->local = 'Extra';
+    DB::flushQueryLog();
+
+    $both = HydrationItem::findMany([2, 1]);
+    expect($both->pluck('title'))->toBe(['Second', 'Unsaved'])
+        ->and($both[1]->original())->toHaveKey('parent_id')
+        ->and($both[1]->local)->toBe('Extra')
+        ->and(array_column(DB::queryLog(), 'bindings'))->toBe([[1]])
+        ->and(HydrationItem::find(1)->load()->cacheSource())->toBe('identity')
+        ->and($second->parent_id)->toBe(1);
+});
+
+test('find rechecks actual column names after a schema refresh', function () {
+    $item = HydrationItem::find(1)->first();
+    $item->title = 'Local';
+    expect(HydrationItem::find(1)->load()->cacheSource())->toBe('identity');
+    DB::connection()->exec("ALTER TABLE hydration_items CHANGE is_active is_public TINYINT");
+    HydrationItem::schemaColumns('hydration_items', true);
+    DB::flushQueryLog();
+
+    $fresh = HydrationItem::find(1);
+    expect($fresh->is_public)->toBeFalse()
+        ->and($fresh->title)->toBe('Local')
+        ->and(HydrationItem::find(1)->load()->cacheSource())->toBe('identity')
+        ->and(array_column(DB::queryLog(), 'source'))->toBe(['database', 'identity-map']);
+});
+
+test('a complete projection does not make a different partial row look complete', function () {
+    HydrationItem::find(1)->load();
+    expect(HydrationItem::find(1)->load()->cacheSource())->toBe('identity');
+    $partial = HydrationItem::select('title', 'id')->find(2)->first();
+    $partial->title = 'Local';
+    DB::flushQueryLog();
+    $rows = HydrationItem::findMany([2, 1, 2]);
+    expect(array_column($rows->toArray(), 'parent_id'))->toBe([1, null, 1])
+        ->and($rows->pluck('title'))->toBe(['Local', 'First', 'Local'])
+        ->and($partial->toArray())->toBe(['title' => 'Local', 'id' => 2])
+        ->and(array_column(DB::queryLog(), 'bindings'))->toBe([[2]]);
+});
+
 test('a complete list supplies the first item to find without another query', function () {
     $items = HydrationItem::orderBy('id')->fetchModels();
     $items[0]->title = 'Local';

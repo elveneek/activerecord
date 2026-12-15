@@ -57,6 +57,57 @@ class StrictProduct extends \Elveneek\ActiveRecord
     protected static string $table = 'products';
 }
 
+class TitleAccessorProduct extends AccessorProduct
+{
+    protected function getTitle(): string
+    {
+        return strtoupper((string) $this->getRaw('title'));
+    }
+
+    protected function getMenuId(): string
+    {
+        return 'menu-' . ($this->getRaw('menu_id') ?? 'none');
+    }
+}
+
+class MethodAndAccessorProduct extends TitleAccessorProduct
+{
+    public function title(): string
+    {
+        return '[' . $this->get('title') . ']';
+    }
+}
+
+class DynamicReaderProduct extends TitleAccessorProduct
+{
+    public bool $uppercase = false;
+
+    protected function accessorName(string $field): string
+    {
+        return $this->uppercase ? parent::accessorName($field) : 'noAccessor';
+    }
+}
+
+class CustomReadProduct extends AccessorProduct
+{
+    public bool $decorate = true;
+
+    protected function modelPropertyMethod(string $name): ?ReflectionMethod
+    {
+        return $this->decorate ? parent::modelPropertyMethod($name) : null;
+    }
+
+    protected function attributeValue(\Elveneek\Records\RecordState $state, string $field): mixed
+    {
+        return 'field-' . parent::attributeValue($state, $field);
+    }
+
+    public function title(): string
+    {
+        return 'method-' . $this->get('title');
+    }
+}
+
 beforeEach(function () {
     if (!isset($_ENV['DB_HOST'])) {
         Dotenv\Dotenv::createImmutable(__DIR__)->load();
@@ -74,6 +125,81 @@ test('a getX accessor is invoked when reading the attribute', function () {
 
     expect($product->upper_title)->toBe('FIRST PRODUCT')
         ->and($product->label)->toBe('item-1');
+});
+
+test('a shared table keeps plain, accessor and model method reads separate', function () {
+    foreach ([1 => 'First product', 2 => 'Second product'] as $id => $title) {
+        $plain = StrictProduct::findOrFail($id);
+        $accessor = TitleAccessorProduct::findOrFail($id);
+        $method = MethodAndAccessorProduct::findOrFail($id);
+        expect($plain->title)->toBe($title)
+            ->and($accessor->title)->toBe(strtoupper($title))
+            ->and($method->title)->toBe("[$title]")
+            ->and($method['title'])->toBe("[$title]")
+            ->and($method->get('title'))->toBe($title);
+    }
+});
+
+test('readers retain fresh values after mutators and raw writes, including nulls', function () {
+    $rows = TitleAccessorProduct::orderBy('id')->limit(2);
+    $first = $rows[0];
+    expect($first->title)->toBe('FIRST PRODUCT')
+        ->and($first->menu_id)->toBe('menu-none');
+
+    $first->title = '  Updated  ';
+    $first->setRaw('menu_id', 0);
+    expect($rows[0]->title)->toBe('UPDATED')
+        ->and($rows[0]->getRaw('title'))->toBe('Updated')
+        ->and($rows[0]->menu_id)->toBe('menu-0')
+        ->and($rows[1]->title)->toBe('SECOND PRODUCT')
+        ->and($rows[1]->menu_id)->toBe('menu-none');
+});
+
+test('a warmed column reader respects projection, virtual accessor order and query aliases', function () {
+    $full = MethodAndAccessorProduct::findOrFail(1);
+    expect($full->title)->toBe('[First product]')
+        ->and($full->upper_title)->toBe('FIRST PRODUCT');
+
+    $partial = MethodAndAccessorProduct::select('id', 'id AS upper_title')->where('id', 1)->first();
+    expect($partial->title)->toBe('FIRST PRODUCT')
+        ->and((int) $partial->upper_title)->toBe(1)
+        ->and($full->title)->toBe('[First product]')
+        ->and($full->upper_title)->toBe('FIRST PRODUCT');
+});
+
+test('a custom accessor name can change between reads of the same column', function () {
+    $row = DynamicReaderProduct::findOrFail(1);
+    expect($row->title)->toBe('First product');
+    $row->uppercase = true;
+    expect($row->title)->toBe('FIRST PRODUCT')
+        ->and($row->upper_title)->toBe('FIRST PRODUCT')
+        ->and(DynamicReaderProduct::findOrFail(2)->title)->toBe('Second product');
+    $row->uppercase = false;
+    expect($row->upper_title)->toBeNull();
+});
+
+test('a model can change method priority and customize the stored value between reads', function () {
+    $row = CustomReadProduct::findOrFail(1);
+    expect($row->title)->toBe('method-First product');
+    $row->decorate = false;
+    expect($row->title)->toBe('field-First product')
+        ->and($row->get('title'))->toBe('First product');
+});
+
+test('a cached column reader cannot reveal a hidden column or hide a later assignment', function () {
+    $full = StrictProduct::findOrFail(1);
+    expect($full->title)->toBe('First product');
+    $partial = StrictProduct::select('id')->where('id', 1)->first();
+    expect($partial->title)->toBeNull();
+    StrictProduct::strictMode(true);
+    try {
+        expect(fn () => $partial->title)->toThrow(\Elveneek\Exception\MissingAttributeException::class);
+        $partial->title = 'Now visible';
+        expect($partial->title)->toBe('Now visible')
+            ->and($full->title)->toBe('Now visible');
+    } finally {
+        StrictProduct::strictMode(false);
+    }
 });
 
 test('a setX mutator transforms the value before it is stored', function () {

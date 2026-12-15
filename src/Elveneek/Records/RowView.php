@@ -25,7 +25,7 @@ final class RowView
         $this->state->set($field, $value);
         // Other projections may share this state, but keep their own selected columns.
         if ($this->visibleColumns !== null) {
-            $this->visibleColumns[$field] = true;
+            $this->visibleColumns[$field] ??= true;
         }
     }
 }

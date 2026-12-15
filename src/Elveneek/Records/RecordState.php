@@ -41,7 +41,7 @@ final class RecordState
             throw new \LogicException('A deleted record cannot be changed.');
         }
         $this->attributes[$field] = $value;
-        $this->loadedColumns[$field] = true;
+        $this->loadedColumns[$field] ??= true;
         if ($this->status === 'new' || !array_key_exists($field, $this->original) || $this->original[$field] !== $value) {
             $this->dirty[$field] = $value;
         } else {
@@ -66,10 +66,10 @@ final class RecordState
                 $this->attributes[$field] = $value;
                 $this->original[$field] = $value;
             }
-            $this->loadedColumns[$field] = true;
+            $this->loadedColumns[$field] ??= true;
         }
         foreach ($loadedColumns as $field) {
-            $this->loadedColumns[$field] = true;
+            $this->loadedColumns[$field] ??= true;
         }
     }
 

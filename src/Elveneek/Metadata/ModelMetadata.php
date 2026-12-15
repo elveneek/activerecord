@@ -7,6 +7,8 @@ use Elveneek\ActiveRecord;
 final class ModelMetadata
 {
     private ?RowProjection $lastProjection = null;
+    private ?array $checkedSchema = null;
+    private ?array $completeColumns = null;
     private ?string $tableCache = null;
 
     public function __construct(public readonly string $modelClass, public readonly ?string $tableOverride = null)
@@ -61,6 +63,22 @@ final class ModelMetadata
     public function columns(bool $refresh = false): array
     {
         return ActiveRecord::schemaColumns($this->table(), $refresh);
+    }
+
+    /** @param array<string, true> $loadedColumns */
+    public function coversSchema(array $loadedColumns): bool
+    {
+        $schema = $this->columns();
+        // Rows from one projection share the same array until a column is added or removed.
+        if ($this->checkedSchema === $schema && $this->completeColumns === $loadedColumns) {
+            return true;
+        }
+        if (!$schema || count($loadedColumns) < count($schema) || array_diff_key($schema, $loadedColumns)) {
+            return false;
+        }
+        $this->checkedSchema = $schema;
+        $this->completeColumns = $loadedColumns;
+        return true;
     }
 
     /** @return array{array, array, RowProjection} Attributes, query extras and selected columns. */

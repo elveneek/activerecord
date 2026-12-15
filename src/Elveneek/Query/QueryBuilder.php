@@ -28,6 +28,12 @@ final class QueryBuilder
     ) {
     }
 
+    public static function forModel(string $table, string $modelClass, string $primaryKey, string $defaultOrder = ''): self
+    {
+        $orders = trim($defaultOrder) === '' ? [] : [self::orderClause($defaultOrder, 'asc')];
+        return new self($table, $modelClass, $primaryKey, orders: $orders);
+    }
+
     private function changed(array $changes): self
     {
         $values = [
@@ -252,12 +258,17 @@ final class QueryBuilder
         if (trim($column) === '') {
             return $this->withoutOrder();
         }
+        return $this->changed(['orders' => [...$this->orders, self::orderClause($column, $direction)]]);
+    }
+
+    private static function orderClause(string $column, string $direction): array
+    {
         $direction = strtolower(trim($direction));
         if (!in_array($direction, ['asc', 'desc'], true)) {
             throw new \InvalidArgumentException("Invalid order direction: {$direction}");
         }
         MySqlGrammar::assertIdentifier($column);
-        return $this->changed(['orders' => array_merge($this->orders, [['column' => $column, 'direction' => $direction]])]);
+        return ['column' => $column, 'direction' => $direction];
     }
 
     public function orderByRaw(string $sql, array $bindings = []): self
@@ -289,8 +300,8 @@ final class QueryBuilder
 
     public function whereKey(int|string $id): self
     {
-        return $this->where($this->primaryKey, '=', $id)->limit(1)
-            ->changed(['lookupIds' => $this->wheres === [] ? [$id] : null]);
+        return $this->where($this->primaryKey, '=', $id)
+            ->changed(['limitValue' => 1, 'lookupIds' => $this->wheres === [] ? [$id] : null]);
     }
 
     public function whereKeys(array $ids): self

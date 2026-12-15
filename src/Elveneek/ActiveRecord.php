@@ -9,6 +9,7 @@ use Elveneek\Exception\AmbiguousWriteException;
 use Elveneek\Exception\MissingAttributeException;
 use Elveneek\Exception\ModelNotFoundException;
 use Elveneek\Exception\UnknownAttributeOrRelationException;
+use Elveneek\Metadata\AttributeReader;
 use Elveneek\Metadata\Inflector;
 use Elveneek\Metadata\ModelMetadata;
 use Elveneek\Query\CompiledQuery;
@@ -66,6 +67,12 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected static ?IdentityMap $identityMap = null;
     protected static array $metadataCache = [];
+    /** @var array<class-string, self|false> Unbound prototypes, or false for models with custom construction. */
+    private static array $rowPrototypes = [];
+    /** @var array<class-string, array<string, AttributeReader|string>> */
+    private static array $attributeReaders = [];
+    /** @var array<class-string, array<string, AttributeReader|string>> */
+    private static array $virtualReaders = [];
     protected static array $schemaCache = [];
     protected static array $queryResultCache = [];
     protected static array $tableGenerations = [];
@@ -96,11 +103,13 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
     {
         $this->metadata = self::metadataFor($this->metadataKey(), $this->metadataTableOverride());
         $this->resolvedTableName = $this->metadata->table();
-        $this->query = new QueryBuilder($this->resolvedTableName, $this->modelKey(), $this->primaryKeyName());
         $defaultOrder = $this->configuredStatic('defaultOrder');
-        if (is_string($defaultOrder) && $defaultOrder !== '') {
-            $this->query = $this->query->orderBy($defaultOrder);
-        }
+        $this->query = QueryBuilder::forModel(
+            $this->resolvedTableName,
+            $this->modelKey(),
+            $this->primaryKeyName(),
+            is_string($defaultOrder) ? $defaultOrder : '',
+        );
     }
 
     public static function connect(): \PDO
@@ -392,30 +401,26 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             || $query->lockMode !== null) {
             return null;
         }
-        $states = [];
-        $missing = [];
         $required = $this->selectedColumns();
-        if ($required === null || !in_array($this->primaryKeyName(), $required, true)) {
+        if ($required === null || ($required !== [] && !in_array($this->primaryKeyName(), $required, true))) {
             return null;
         }
+        $identity = self::identity();
+        $connection = $this->connectionKey();
+        $model = $this->modelKey();
+        $states = [];
+        $missing = [];
         foreach ($ids as $id) {
-            $state = self::identity()->get($this->connectionKey(), $this->modelKey(), $id);
+            $state = $identity->get($connection, $model, $id);
             if ($state && $this->stateHasColumns($state, $required)) {
                 $states[(string) $id] = $state;
-            } elseif (!self::identity()->isMissing($this->connectionKey(), $this->modelKey(), $id)) {
+            } elseif (!$identity->isMissing($connection, $model, $id)) {
                 $missing[] = $id;
             }
         }
 
         if ($missing !== []) {
-            $fetch = new QueryBuilder($this->tableName(), $this->modelKey(), $this->primaryKeyName());
-            if ($this->query->columns !== []) {
-                $fetch = $fetch->select($this->query->columns);
-            }
-            $fetch = $fetch->whereKeys($missing);
-            $compiled = (new MySqlGrammar())->compileSelect($fetch);
-            $rows = DB::execute($compiled->sql, $compiled->bindings, 'default', $this->modelKey())->fetchAll(\PDO::FETCH_ASSOC);
-            foreach ($rows as $data) {
+            foreach ($this->fetchMissingRows($missing) as $data) {
                 $view = $this->hydrateRow($data);
                 if ($view->state->key() !== null) {
                     $states[(string) $view->state->key()] = $view->state;
@@ -423,15 +428,15 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             }
             foreach ($missing as $id) {
                 if (!isset($states[(string) $id])) {
-                    self::identity()->markMissing($this->connectionKey(), $this->modelKey(), $id);
+                    $identity->markMissing($connection, $model, $id);
                 }
             }
             $this->cacheSourceValue = 'mixed';
         } else {
             $this->cacheSourceValue = 'identity';
-            DB::recordCache('identity-map', $this->modelKey());
+            DB::recordCache('identity-map', $model);
         }
-        $visible = $this->query->columns === [] ? null : $required;
+        $visible = $required ?: null;
         $ordered = [];
         foreach ($ids as $id) {
             if (isset($states[(string) $id])) {
@@ -439,6 +444,17 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             }
         }
         return $this->newCollection($ordered, true);
+    }
+
+    /** Release the PDO statement and its result buffer before hydrating the batch. */
+    private function fetchMissingRows(array $ids): array
+    {
+        $fetch = new QueryBuilder($this->tableName(), $this->modelKey(), $this->primaryKeyName(), $this->query->columns);
+        $fetch = $fetch->whereKeys(count($ids) > 1 ? array_unique($ids) : $ids);
+        $compiled = (new MySqlGrammar())->compileSelect($fetch);
+        $statement = DB::execute($compiled->sql, $compiled->bindings, 'default', $fetch->modelClass);
+        $this->learnSchemaFromSelect($statement);
+        return $statement->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     private function automaticCacheKey(CompiledQuery $compiled): ?string
@@ -501,13 +517,44 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected function modelForRow(RowView $row, RecordCollection $context, int $index): static
     {
-        $model = $this->newInstance();
+        // A live query can carry cursor state and application properties. Only clone a pristine model.
+        $prototype = $this->runtimeTableOverride === null && !isset(self::$classTableMap[static::class])
+            ? self::$rowPrototypes[static::class] ??= $this->buildRowPrototype()
+            : false;
+        $model = $prototype ? clone $prototype : $this->newInstance();
         $model->query = $this->query;
         $model->boundRow = $row;
         $model->boundContext = $context;
         $model->boundIndex = $index;
         $model->cacheSourceValue = $this->cacheSourceValue;
         return $model;
+    }
+
+    private function buildRowPrototype(): self|false
+    {
+        $class = new \ReflectionClass($this);
+        if ($class->hasMethod('__clone') || $class->hasMethod('__destruct')) {
+            return false;
+        }
+
+        // Every overridable step of newInstance() must use the default implementation.
+        if ($this->overridesAny([
+            'newInstance', '__construct', 'initializeModel', 'metadataKey', 'metadataTableOverride',
+            'modelKey', 'primaryKeyName', 'configuredStatic',
+        ])) {
+            return false;
+        }
+        return $this->newInstance();
+    }
+
+    private function overridesAny(array $methods): bool
+    {
+        foreach ($methods as $method) {
+            if ((new \ReflectionMethod($this, $method))->getDeclaringClass()->getName() !== self::class) {
+                return true;
+            }
+        }
+        return false;
     }
 
     protected function currentRow(bool $create = false): ?RowView
@@ -554,11 +601,9 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             && $this->query->offsetValue === null;
     }
 
+    /** A default SELECT * needs no column list until we check a cached row. */
     protected function selectedColumns(): ?array
     {
-        if ($this->query->columns === []) {
-            return array_keys($this->metadata->columns());
-        }
         $result = [];
         foreach ($this->query->columns as $column) {
             if ($column === '*' || $column === $this->tableName() . '.*') {
@@ -574,6 +619,9 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected function stateHasColumns(RecordState $state, array $columns): bool
     {
+        if ($columns === []) {
+            return $this->metadata->coversSchema($state->loadedColumns);
+        }
         foreach ($columns as $column) {
             if (!isset($state->loadedColumns[$column])) {
                 return false;
@@ -592,13 +640,23 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         }
         $row = $this->currentRow();
         if ($row && $row->exposes($name) && array_key_exists($name, $row->state->attributes)) {
-            if ($this->modelPropertyMethod($name)) {
-                return $this->modelPropertyValue($name);
-            }
-            return $this->attributeValue($row->state, $name);
+            $reader = self::$attributeReaders[static::class][$name] ??= $this->resolveAttributeReader($name);
+            return match ($reader) {
+                AttributeReader::Stored => $row->state->attributes[$name],
+                AttributeReader::ModelMethod => $this->modelPropertyValue($name),
+                AttributeReader::Custom => $this->modelPropertyMethod($name)
+                    ? $this->modelPropertyValue($name)
+                    : $this->attributeValue($row->state, $name),
+                default => $this->{$reader}(),
+            };
         }
         if ($row && array_key_exists($name, $row->extras)) {
             return $row->extras[$name];
+        }
+        // A virtual property prefers getX() over x(), the reverse of a selected column.
+        $reader = self::$virtualReaders[static::class][$name] ?? null;
+        if ($reader !== null) {
+            return $reader === AttributeReader::ModelMethod ? $this->modelPropertyValue($name) : $this->{$reader}();
         }
         if (in_array($name, ['count', 'only_count'], true)) {
             return $this->count();
@@ -629,12 +687,14 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         }
         $accessor = $this->accessorName($name);
         if (method_exists($this, $accessor)) {
+            $this->rememberVirtualReader($name, $accessor);
             return $this->{$accessor}();
         }
         if (str_contains($name, '_as_') && !isset($this->metadata->columns()[$name])) {
             return $this->formatAttributeAs($name);
         }
         if ($this->modelPropertyMethod($name)) {
+            $this->rememberVirtualReader($name, AttributeReader::ModelMethod);
             return $this->modelPropertyValue($name);
         }
         if (isset($this->metadata->columns()[$name])) {
@@ -697,6 +757,33 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         $row = $this->currentRow();
         return ($row && (array_key_exists($name, $row->state->attributes) || array_key_exists($name, $row->extras)))
             || isset($this->metadata->columns()[$name]) || $this->canResolveRelation($name) || method_exists($this, $name);
+    }
+
+    private function resolveAttributeReader(string $field): AttributeReader|string
+    {
+        // Overridden hooks can choose a different reader for each instance or call.
+        if ($this->hasCustomAttributeReaders()) {
+            return AttributeReader::Custom;
+        }
+        if ($this->modelPropertyMethod($field)) {
+            return AttributeReader::ModelMethod;
+        }
+        $accessor = $this->accessorName($field);
+        return method_exists($this, $accessor) ? $accessor : AttributeReader::Stored;
+    }
+
+    private function rememberVirtualReader(string $name, AttributeReader|string $reader): void
+    {
+        // Formatters depend on the current table schema. Never cache arbitrary misses.
+        if (!str_contains($name, '_as_') && !$this->hasCustomAttributeReaders()) {
+            self::$virtualReaders[static::class][$name] = $reader;
+        }
+    }
+
+    private function hasCustomAttributeReaders(): bool
+    {
+        static $custom = [];
+        return $custom[static::class] ??= $this->overridesAny(['modelPropertyMethod', 'attributeValue', 'accessorName']);
     }
 
     protected function attributeValue(RecordState $state, string $field): mixed
@@ -898,6 +985,8 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
     public static function flushSchemaCache(): void
     {
         self::$schemaCache = self::$_columns_cache = self::$metadataCache = [];
+        self::$rowPrototypes = [];
+        self::$attributeReaders = self::$virtualReaders = [];
         unset(self::$queryResultCache['automatic']);
     }
 
