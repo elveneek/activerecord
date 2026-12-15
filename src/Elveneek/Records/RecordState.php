@@ -2,6 +2,8 @@
 
 namespace Elveneek\Records;
 
+use Elveneek\Metadata\RowProjection;
+
 final class RecordState
 {
     public array $attributes = [];
@@ -18,11 +20,13 @@ final class RecordState
         public readonly string $primaryKey,
         public string $status = 'persisted',
         array $attributes = [],
-        array $loadedColumns = [],
+        array|RowProjection $loadedColumns = [],
     ) {
         $this->attributes = $attributes;
         $this->original = $attributes;
-        $this->loadedColumns = array_fill_keys($loadedColumns ?: array_keys($attributes), true);
+        $this->loadedColumns = $loadedColumns instanceof RowProjection
+            ? $loadedColumns->columns
+            : array_fill_keys($loadedColumns ?: array_keys($attributes), true);
     }
 
     public function key(): int|string|null
@@ -45,8 +49,18 @@ final class RecordState
         }
     }
 
-    public function merge(array $attributes, array $loadedColumns): void
+    public function merge(array $attributes, array|RowProjection $loadedColumns): void
     {
+        if ($loadedColumns instanceof RowProjection) {
+            // A clean row with exactly the same columns can reuse the incoming array.
+            if ($this->dirty === [] && $this->loadedColumns === $loadedColumns->columns
+                && $this->attributes === $this->original) {
+                $this->attributes = $this->original = $attributes;
+                return;
+            }
+            // Each selected column is already present in $attributes, including nulls.
+            $loadedColumns = [];
+        }
         foreach ($attributes as $field => $value) {
             if (!array_key_exists($field, $this->dirty)) {
                 $this->attributes[$field] = $value;

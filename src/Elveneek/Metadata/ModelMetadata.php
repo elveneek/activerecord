@@ -6,7 +6,7 @@ use Elveneek\ActiveRecord;
 
 final class ModelMetadata
 {
-    private ?array $columnsCache = null;
+    private ?RowProjection $lastProjection = null;
     private ?string $tableCache = null;
 
     public function __construct(public readonly string $modelClass, public readonly ?string $tableOverride = null)
@@ -62,6 +62,32 @@ final class ModelMetadata
     {
         return ActiveRecord::schemaColumns($this->table(), $refresh);
     }
+
+    /** @return array{array, array, RowProjection} Attributes, query extras and selected columns. */
+    public function hydrate(array $row): array
+    {
+        $fields = array_keys($row);
+        $schema = $this->columns();
+        $casts = $this->casts();
+        $primaryKey = $this->primaryKey();
+        // Keep only the most recent shape. Aliases, schema and runtime casts can change.
+        if (!$this->lastProjection?->matches($fields, $schema, $casts, $primaryKey)) {
+            $this->lastProjection = new RowProjection($fields, $schema, $casts, $primaryKey);
+        }
+        $projection = $this->lastProjection;
+        $extras = [];
+        foreach ($projection->extras as $field) {
+            $extras[$field] = $row[$field];
+            unset($row[$field]);
+        }
+        foreach ($projection->casts as $field => $cast) {
+            if (isset($row[$field])) {
+                $row[$field] = $this->cast($field, $row[$field], false, $cast);
+            }
+        }
+        return [$row, $extras, $projection];
+    }
+
     public function castFromDatabase(string $field, mixed $value): mixed
     {
         return $this->cast($field, $value, false);
@@ -72,18 +98,23 @@ final class ModelMetadata
         return $this->cast($field, $value, true);
     }
 
-    private function cast(string $field, mixed $value, bool $database): mixed
+    public static function resolveCast(string $field, array $casts, string $primaryKey): mixed
+    {
+        return $casts[$field] ?? match (true) {
+            $field === $primaryKey, str_ends_with($field, '_id') => 'int',
+            str_starts_with($field, 'is_') => 'bool',
+            default => null,
+        };
+    }
+
+    private function cast(string $field, mixed $value, bool $database, mixed $cast = null): mixed
     {
         if ($value === null) {
             return null;
         }
-        $cast = $this->casts()[$field] ?? null;
+        $cast ??= self::resolveCast($field, $this->casts(), $this->primaryKey());
         if ($cast === null) {
-            $cast = match (true) {
-                $field === $this->primaryKey(), str_ends_with($field, '_id') => 'int',
-                str_starts_with($field, 'is_') => 'bool',
-                default => null,
-            };
+            return $value;
         }
         if (is_object($cast) && method_exists($cast, $database ? 'set' : 'get')) {
             return $cast->{$database ? 'set' : 'get'}($value, $field, $this->modelClass);

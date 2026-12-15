@@ -3,6 +3,7 @@
 namespace Elveneek;
 
 use Elveneek\Cache\IdentityMap;
+use Elveneek\Cache\QueryResult;
 use Elveneek\Exception\DirtyResultCannotBeRequeriedException;
 use Elveneek\Exception\AmbiguousWriteException;
 use Elveneek\Exception\MissingAttributeException;
@@ -10,6 +11,7 @@ use Elveneek\Exception\ModelNotFoundException;
 use Elveneek\Exception\UnknownAttributeOrRelationException;
 use Elveneek\Metadata\Inflector;
 use Elveneek\Metadata\ModelMetadata;
+use Elveneek\Query\CompiledQuery;
 use Elveneek\Query\MySqlGrammar;
 use Elveneek\Query\QueryBuilder;
 use Elveneek\Records\RecordCollection;
@@ -316,18 +318,40 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             return $this->collection = $cached;
         }
         $compiled = (new MySqlGrammar())->compileSelect($this->query);
+        $key = $this->automaticCacheKey($compiled);
+        if ($key !== null) {
+            $generations = $this->dependencyGenerations($compiled->dependencies);
+            $cached = self::$queryResultCache['automatic'][$key] ?? null;
+            $rows = $cached?->read($generations);
+            if ($rows !== null) {
+                $this->cacheSourceValue = 'automatic';
+                DB::recordCache('automatic-cache', $this->modelKey());
+                return $this->collection = $this->newCollection($rows, true);
+            }
+        }
         $statement = DB::execute($compiled->sql, $compiled->bindings, 'default', $this->modelKey());
+        $this->learnSchemaFromSelect($statement);
+        $result = null;
+        if ($key !== null) {
+            // Buffered MySQL reports the result size without fetching the rows.
+            $result = new QueryResult($statement->rowCount(), $generations);
+            self::$queryResultCache['automatic'][$key] = $result;
+        }
         $this->cacheSourceValue = 'database';
         $this->collection = new RecordCollection(
             $this->modelKey(),
             $statement,
-            fn (array $row) => $this->hydrateRow($row),
+            function (array $data) use ($result): RowView {
+                $row = $this->hydrateRow($data);
+                $result?->add($row);
+                return $row;
+            },
             fn (RowView $row, RecordCollection $context, int $index) => $this->modelForRow($row, $context, $index),
         );
         if ($this->query->rememberSeconds !== null || $this->query->eagerLoads !== []) {
             $this->collection->loadAll();
         }
-        if ($this->query->rememberSeconds !== null) {
+        if ($this->query->rememberSeconds !== null && $this->query->lockMode === null) {
             $this->storeQueryCache();
         }
         if ($this->query->eagerLoads) {
@@ -342,29 +366,21 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
 
     protected function hydrateRow(array $data): RowView
     {
-        $schema = $this->metadata->columns();
-        $attributes = $extras = [];
-        foreach ($data as $field => $value) {
-            if (isset($schema[$field])) {
-                $attributes[$field] = $this->metadata->castFromDatabase($field, $value);
-            } else {
-                $extras[$field] = $value;
-            }
-        }
-        $id = $attributes[$this->primaryKeyName()] ?? null;
-        $state = $id !== null && $this->query->identityMapEnabled
-            ? self::identity()->get($this->connectionKey(), $this->modelKey(), $id)
-            : null;
+        [$attributes, $extras, $projection] = $this->metadata->hydrate($data);
+        $primaryKey = $this->primaryKeyName();
+        $id = $attributes[$primaryKey] ?? null;
+        $connection = $id !== null && $this->query->identityMapEnabled ? $this->connectionKey() : null;
+        $model = $this->modelKey();
+        $state = $connection !== null ? self::identity()->get($connection, $model, $id) : null;
         if ($state) {
-            $state->merge($attributes, array_keys($attributes));
+            $state->merge($attributes, $projection);
         } else {
-            $state = new RecordState($this->modelKey(), $this->tableName(), $this->primaryKeyName(), 'persisted', $attributes);
-            if ($id !== null && $this->query->identityMapEnabled) {
-                $state = self::identity()->put($this->connectionKey(), $state);
-                $state->merge($attributes, array_keys($attributes));
+            $state = new RecordState($model, $this->tableName(), $primaryKey, 'persisted', $attributes, $projection);
+            if ($connection !== null) {
+                self::identity()->put($connection, $state);
             }
         }
-        return new RowView($state, $extras, array_keys($attributes));
+        return new RowView($state, $extras, $projection);
     }
 
     protected function collectionFromIdentityMap(): ?RecordCollection
@@ -424,9 +440,29 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         }
         return $this->newCollection($ordered, true);
     }
+
+    private function automaticCacheKey(CompiledQuery $compiled): ?string
+    {
+        if (!$this->query->canCacheAutomatically()) {
+            return null;
+        }
+        $pdo = DB::connection();
+        if ($pdo->getAttribute(\PDO::ATTR_DRIVER_NAME) !== 'mysql'
+            || !$pdo->getAttribute(\PDO::MYSQL_ATTR_USE_BUFFERED_QUERY)) {
+            return null;
+        }
+        foreach ($compiled->bindings as $value) {
+            if ($value !== null && !is_scalar($value)) {
+                return null;
+            }
+        }
+        return $this->connectionKey() . '|' . $this->modelKey() . '|'
+            . hash('xxh128', serialize([$compiled->sql, $compiled->bindings]));
+    }
+
     protected function collectionFromQueryCache(): ?RecordCollection
     {
-        if ($this->query->rememberSeconds === null) {
+        if ($this->query->rememberSeconds === null || $this->query->lockMode !== null) {
             return null;
         }
         $key = $this->queryCacheKey();
@@ -753,7 +789,10 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
             }
             throw $exception;
         }
-        return 'default:' . spl_object_id($connection);
+        // A new connection can reuse an earlier PDO's spl_object_id in the same process.
+        static $ids = new \WeakMap();
+        static $next = 0;
+        return 'default:' . ($ids[$connection] ??= ++$next);
     }
 
     protected static function metadataFor(string $key, ?string $table = null): ModelMetadata
@@ -784,11 +823,12 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         self::$tableGenerations[$key] = (self::$tableGenerations[$key] ?? 0) + 1;
     }
 
-    protected function dependencyGenerations(): array
+    protected function dependencyGenerations(?array $tables = null): array
     {
         $result = [];
-        foreach ($this->query->dependencies() as $table) {
-            $key = $this->connectionKey() . '|' . $table;
+        $connection = $this->connectionKey();
+        foreach ($tables ?? $this->query->dependencies() as $table) {
+            $key = $connection . '|' . $table;
             $result[$table] = self::$tableGenerations[$key] ?? 0;
         }
         return $result;
@@ -830,6 +870,7 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
     public static function restoreIdentitySnapshot(array $snapshot): void
     {
         self::identity()->restore($snapshot);
+        unset(self::$queryResultCache['automatic']);
     }
 
     public static function captureRuntimeSnapshot(): array
@@ -847,14 +888,43 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         self::$queryResultCache = $snapshot['queryResultCache'];
         self::$tableGenerations = $snapshot['tableGenerations'];
     }
+
     public static function flushIdentityCache(): void
     {
         self::identity()->clear();
+        unset(self::$queryResultCache['automatic']);
     }
 
     public static function flushSchemaCache(): void
     {
         self::$schemaCache = self::$_columns_cache = self::$metadataCache = [];
+        unset(self::$queryResultCache['automatic']);
+    }
+
+    private function learnSchemaFromSelect(\PDOStatement $statement): void
+    {
+        $table = $this->tableName();
+        if ($this->query->joins || !in_array($this->query->columns, [[], ['*'], [$table . '.*']], true)) {
+            return;
+        }
+        $key = $this->connectionKey() . '|' . $table;
+        if (!isset(self::$schemaCache[$key])) {
+            self::readColumnMetadata($statement, $key, $table);
+        }
+    }
+
+    private static function readColumnMetadata(\PDOStatement $statement, string $key, string $table): array
+    {
+        $columns = [];
+        for ($i = 0; $i < $statement->columnCount(); $i++) {
+            $meta = $statement->getColumnMeta($i);
+            if (!isset($meta['name'])) {
+                return [];
+            }
+            $columns[$meta['name']] = $meta;
+        }
+        self::$_columns_cache[$table] = array_fill_keys(array_keys($columns), true);
+        return self::$schemaCache[$key] = $columns;
     }
 
     public static function schemaColumns(string $table, bool $refresh = false): array
@@ -863,18 +933,16 @@ abstract class ActiveRecord implements \ArrayAccess, \Countable, \IteratorAggreg
         if (!$refresh && isset(self::$schemaCache[$key])) {
             return self::$schemaCache[$key];
         }
+        if ($refresh) {
+            self::bumpGeneration($table);
+        }
         try {
             $statement = DB::connection()->query('SELECT * FROM ' . MySqlGrammar::quoteIdentifier($table) . ' LIMIT 0');
-            $columns = [];
-            for ($i = 0; $i < $statement->columnCount(); $i++) {
-                $meta = $statement->getColumnMeta($i);
-                $columns[$meta['name']] = $meta;
-            }
+            return self::readColumnMetadata($statement, $key, $table);
         } catch (\Throwable) {
-            $columns = [];
+            self::$_columns_cache[$table] = [];
+            return self::$schemaCache[$key] = [];
         }
-        self::$_columns_cache[$table] = array_fill_keys(array_keys($columns), true);
-        return self::$schemaCache[$key] = $columns;
     }
 
     public function columns(?string $table = null): array|false

@@ -363,6 +363,54 @@ final class QueryBuilder
         return (new MySqlGrammar())->compileSelect($this)->dependencies;
     }
 
+    /** Only reuse selects whose dependencies and ordering are known to the builder. */
+    public function canCacheAutomatically(): bool
+    {
+        if (!$this->identityMapEnabled || $this->rememberSeconds !== null || $this->lockMode !== null
+            || $this->lookupIds !== null || $this->eagerLoads !== []) {
+            return false;
+        }
+        foreach ([$this->columns, $this->orders, $this->groups] as $parts) {
+            foreach ($parts as $part) {
+                if ($part instanceof Expression) {
+                    return false;
+                }
+            }
+        }
+        foreach ($this->joins as $join) {
+            if (isset($join['subquery']) && !$join['subquery']->canCacheAutomatically()) {
+                return false;
+            }
+        }
+        return self::cacheablePredicates($this->wheres) && self::cacheablePredicates($this->havings);
+    }
+
+    private static function cacheablePredicates(array $predicates): bool
+    {
+        foreach ($predicates as $predicate) {
+            if ($predicate['type'] === 'group' && !self::cacheablePredicates($predicate['wheres'])) {
+                return false;
+            }
+            $subquery = $predicate['query'] ?? $predicate['values'] ?? null;
+            if ($subquery instanceof self && !$subquery->canCacheAutomatically()) {
+                return false;
+            }
+            if ($predicate['type'] === 'raw' && !self::isSimpleBoundPredicate($predicate['sql'])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function isSimpleBoundPredicate(string $sql): bool
+    {
+        // Keep legacy where('id = ?', $id). Opaque SQL can read other tables or session state.
+        $column = '(?:`[a-z_]\w*`|[a-z_]\w*)';
+        $condition = '(?:[=<>!]{1,2}\s*\?|(?:NOT\s+)?IN\s*\(\s*\?\s*\))';
+        return preg_match('/^\s*' . $column . '\s*' . $condition . '\s*$/iD', $sql)
+            && !preg_match('/^\s*(?:CURRENT_\w+|LOCALTIME|LOCALTIMESTAMP)\b/i', $sql);
+    }
+
     public function count(): int
     {
         $compiled = (new MySqlGrammar())->compileCount($this);

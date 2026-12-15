@@ -2,13 +2,17 @@
 
 namespace Elveneek\Records;
 
+use Elveneek\Metadata\RowProjection;
+
 final class RowView
 {
     public ?array $visibleColumns;
 
-    public function __construct(public RecordState $state, public array $extras = [], ?array $visibleColumns = null)
+    public function __construct(public RecordState $state, public array $extras = [], array|RowProjection|null $visibleColumns = null)
     {
-        $this->visibleColumns = $visibleColumns === null ? null : array_fill_keys($visibleColumns, true);
+        $this->visibleColumns = $visibleColumns instanceof RowProjection
+            ? $visibleColumns->columns
+            : ($visibleColumns === null ? null : array_fill_keys($visibleColumns, true));
     }
 
     public function exposes(string $field): bool
