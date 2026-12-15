@@ -63,6 +63,18 @@ test('all is a public static factory for a lazy model query', function () {
         ->and($query->isLoaded())->toBeFalse();
 });
 
+test('flag filters use where and value reads the first matching attribute through its accessor', function () {
+    $articles = DoItMigrationArticle::where('is_public', 1);
+
+    expect($articles->value('title'))->toBe('[Reference]')
+        ->and($articles->get('title'))->toBe('Reference')
+        ->and($articles->pluck('id'))->toBe([2, 1, 4]);
+});
+
+test('calling the removed only method raises a bad method call', function () {
+    expect(fn () => DoItMigrationArticle::all()->only('public'))->toThrow(BadMethodCallException::class);
+});
+
 test('fetchModels and the DoIt all property materialize the current query', function () {
     $registry = new DoItMigrationRegistry();
     $query = $registry->DoItMigrationArticle->where('is_public', 1)->order('id DESC')->limit(2);

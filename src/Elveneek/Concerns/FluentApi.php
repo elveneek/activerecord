@@ -46,10 +46,6 @@ trait FluentApi
         return $this->__get($field);
     }
 
-    public function only(string $field): mixed
-    {
-        return $this->value($field);
-    }
     public static function schemaMode(\Elveneek\SchemaMode|string $mode): void
     {
         $mode = $mode instanceof \Elveneek\SchemaMode ? $mode : \Elveneek\SchemaMode::from(strtolower($mode));

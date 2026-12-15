@@ -270,11 +270,11 @@ test('orStub returns the real result when it is non empty', function () {
     expect($result->first()->id)->toBe(1);
 });
 
-test('get and only both return attribute values', function () {
-    $product = Product::findOrFail(1);
+test('get reads the current row and value reads the first result in query order', function () {
+    $products = Product::where('id', '<=', 2)->orderBy('id', 'desc');
 
-    expect($product->get('title'))->toBe('First product')
-        ->and($product->only('title'))->toBe('First product');
+    expect($products[1]->get('title'))->toBe('First product')
+        ->and($products->value('title'))->toBe('Second product');
 });
 
 test('table magic property exposes the table name', function () {

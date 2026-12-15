@@ -499,6 +499,8 @@ $products->pluck('title');
 $products->pluck('title', 'id');
 ```
 
+`value('title')` читает свойство `title` первой записи с учётом фильтров, сортировки и аксессоров. Если записей нет, метод возвращает `null`.
+
 ### Явная загрузка и состояние загрузки
 
 ```php
@@ -1217,7 +1219,6 @@ Product::where('id', 1)->sharedLock()->first();
 | `saveOne()` | `saveCurrent()` |
 | `presave_row()` | `addRow()` |
 | `ne()` | `isNotEmpty()` |
-| `only($field)` | `value($field)` |
 | `get($field)` | чтение атрибута |
 | `by_id($id)` | поиск строки внутри коллекции |
 | `to_json_by_id()` | JSON с primary key в качестве ключей |

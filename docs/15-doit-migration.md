@@ -60,7 +60,7 @@ rg -n -g '*.php' -g '*.html' -g '*.ini' -- '(_options|_data|_cursor|set_variable
 | `where_equal($field, $value)`, `search('title', 'text', $term)` | `where($field, $value)` и `search(['title', 'text'], $term)`. |
 | `find($id)` или `find($slug)` | `find($id)` ищет по primary key. Для slug используйте `find_by_url($slug)` или `where('url', $slug)`. |
 | `find_by($field, $value)`, `find_by_url($url)`, `find_by_public_id($id)` | Сохраняют синтаксис. В новой библиотеке условие добавляется к существующим. Если раньше повторный вызов сбрасывал фильтры и сортировку, начните запрос с нового `d()->Model` и задайте нужный порядок. |
-| `only('published')` | `where('is_published', 1)`. В Elveneek `only('published')` читает одно значение. Замените вызовы и в шаблонах. |
+| `only('published')` | Для фильтра DoIt используйте `where('is_published', 1)`, в том числе в шаблонах. Вызовы прежнего метода Elveneek для чтения одного значения замените на `value($field)`. |
 | `$query->all()` | Замените на `$query->fetchModels()` одновременно со сменой родителя модели. Метод возвращает список объектов с фильтрами, сортировкой и лимитом текущего запроса. `Product::all()` остаётся статической фабрикой. Вызов `$query->all()` в Elveneek запускает эту фабрику и создаёт новый запрос. |
 | `$query->all` | Свойство возвращает тот же список, что и `fetchModels()`. Его использует список админки DoIt!. |
 | `one()`, `first()`, `me`, `fetch_data_now()` | `one()` загружает и возвращает текущий объект. `first()` в Elveneek возвращает первую строку либо `null`. Для прежнего `me[0]` используйте `$query[0]` или `first()`, для `fetch_data_now()` — `load()`. |

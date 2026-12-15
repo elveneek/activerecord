@@ -91,16 +91,16 @@ $empty = Product::where('id', 1)->stub;
 return $userCanSee ? Product::all() : Product::stub();
 ```
 
-## `get()` и `only()`
+## `get()` и `value()`
 
 ```php
-$value = $product->get('title');
-$value = Product::where('id', 1)->only('title');
+$storedTitle = $product->get('title');
+$title = Product::where('id', 1)->value('title');
 ```
 
-`get($field)` возвращает сохранённое значение доступного столбца, минуя одноимённый аксессор. Второй аргумент `$multilang` сохранён в сигнатуре для совместимости, локализация определяется приложением.
+`get($field)` возвращает сохранённое значение доступного столбца текущей записи, минуя одноимённый аксессор. Второй аргумент `$multilang` сохранён в сигнатуре для совместимости, локализация определяется приложением.
 
-`only($field)` - alias `value($field)`.
+`value($field)` читает свойство первой записи через обычный механизм доступа, включая аксессоры. Если записей нет, результатом будет `null`.
 
 ## `SQL_NULL`
 
